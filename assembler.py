@@ -1,9 +1,8 @@
 import argparse
 import xml.etree.ElementTree as ET
-import xml.dom.minidom
 
 class Assembler:
-    def __init__(self, path_to_code_file, path_to_binary_file, path_to_log_file):
+    def __init__(self, path_to_code_file, path_to_binary_file, path_to_log_file=None):
         self.path_binary = path_to_binary_file
         self.path_code = path_to_code_file
         self.path_log = path_to_log_file
@@ -11,6 +10,8 @@ class Assembler:
         self.log_root = ET.Element("log")
 
     def assemble(self):
+        self.bytes = []
+        self.log_root = ET.Element("log")
         with open(self.path_code, 'rt') as code:
             for line in code:
                 line = line.split('\n')[0].strip()
@@ -38,10 +39,10 @@ class Assembler:
         with open(self.path_binary, 'wb') as binary:
             for byte in self.bytes:
                 binary.write(byte)
-        log_data = ET.tostring(self.log_root, encoding="unicode", method="xml").encode()
-        dom = xml.dom.minidom.parseString(log_data)
-        log = f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + dom.toprettyxml(newl="\n")[23:]
-        with open(self.path_log, 'w', encoding="utf-8") as f: f.write(log)
+        if self.path_log is not None:
+            ET.indent(self.log_root, space="\t")
+            ET.ElementTree(self.log_root).write(self.path_log, encoding="utf-8", xml_declaration=True)
+
 
     def load(self, A, B, C):
         if A != 2: raise ValueError("Параметр А должен быть равен 2")

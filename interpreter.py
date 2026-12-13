@@ -1,76 +1,79 @@
 import argparse
 import xml.etree.ElementTree as ET
-import xml.dom.minidom
+
+
+INSTRUCTION_SIZES = {2: 5, 109: 4, 5: 6, 49: 6}
+MEMORY_SIZE = 1 << 32
+
 
 class Interpreter:
     def __init__(self, path_to_binary_file, path_to_result_file, boundaries):
         self.path_result = path_to_result_file
-        self.boundaries = list(map(int, boundaries.split(':')))
-        self.registers = [0] * (self.boundaries[1] - self.boundaries[0] + 1)
+        try:
+            left, right = map(int, boundaries.split(':'))
+        except ValueError as exc:
+            raise ValueError("Диапазон памяти должен иметь формат левая:правая") from exc
+        if not 0 <= left <= right < MEMORY_SIZE:
+            raise ValueError("Границы памяти должны быть упорядочены и находиться в диапазоне 0–4294967295")
+        self.boundaries = [left, right]
+        self.registers = [0] * 16
+        self.memory = {}
         with open(path_to_binary_file, 'rb') as binary_file:
-            self.byte_code = int.from_bytes(binary_file.read(), byteorder="little")
+            self.byte_code = binary_file.read()
 
     def interpret(self):
-        while self.byte_code != 0:
-            A = self.byte_code & ((1 << 7) - 1)
-            self.byte_code >>= 7
-            match A:
-                case 2: self.load()
-                case 109: self.read()
-                case 5: self.write()
-                case 49: self.pow()
-                case _: raise ValueError("В бинарном файле содержатся невалидные данные: неверный байт-код")
-        result_root = ET.Element("result")
-        for pos, register in enumerate(self.registers, self.boundaries[0]):
-            if register != 0:
-                element = ET.SubElement(result_root, "register")
-                element.attrib["address"] = str(pos)
-                element.text = str(register)
-        log_data = ET.tostring(result_root, encoding="unicode", method="xml").encode()
-        dom = xml.dom.minidom.parseString(log_data)
-        log = f"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + dom.toprettyxml(newl="\n")[23:]
-        with open(self.path_result, 'w', encoding="utf-8") as f:
-            f.write(log)
+        """Исполняет машинные команды и выгружает указанный диапазон памяти."""
+        position = 0
+        while position < len(self.byte_code):
+            opcode = self.byte_code[position] & 0x7F
+            size = INSTRUCTION_SIZES.get(opcode)
+            if size is None:
+                raise ValueError(f"Неизвестный код операции {opcode} по смещению {position}")
+            if position + size > len(self.byte_code):
+                raise ValueError(f"Неполная инструкция по смещению {position}")
+            instruction = int.from_bytes(self.byte_code[position:position + size], byteorder="little")
+            match opcode:
+                case 2:
+                    self.load(instruction)
+                case 109:
+                    self.read(instruction)
+                case 5:
+                    self.write(instruction)
+                case 49:
+                    self.pow(instruction)
+            position += size
 
-    def load(self):
-        B = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 4
-        C = self.byte_code & ((1 << 27) - 1); self.byte_code >>= 29
-        if not (self.boundaries[0] <= B <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
+        result_root = ET.Element("result")
+        for address in range(self.boundaries[0], self.boundaries[1] + 1):
+            element = ET.SubElement(result_root, "memory", address=str(address))
+            element.text = str(self.memory.get(address, 0))
+        ET.indent(result_root, space="\t")
+        ET.ElementTree(result_root).write(self.path_result, encoding="utf-8", xml_declaration=True)
+
+    def load(self, instruction):
+        B = (instruction >> 7) & 0xF
+        C = (instruction >> 11) & ((1 << 27) - 1)
         self.registers[B] = C
 
-    def read(self):
-        B = self.byte_code & ((1 << 15) - 1); self.byte_code >>= 15
-        C = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 4
-        D = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 6
-        if not (self.boundaries[0] <= C <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        if not (self.boundaries[0] <= D <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        if not (self.boundaries[0] <= self.registers[C] + B <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        self.registers[D] = self.registers[self.registers[C] + B]
+    def read(self, instruction):
+        B = (instruction >> 7) & ((1 << 15) - 1)
+        C = (instruction >> 22) & 0xF
+        D = (instruction >> 26) & 0xF
+        address = self.registers[C] + B
+        if not 0 <= address < MEMORY_SIZE:
+            raise ValueError("Адрес чтения находится вне памяти УВМ")
+        self.registers[D] = self.memory.get(address, 0)
 
-    def write(self):
-        B = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 4
-        C = self.byte_code & ((1 << 32) - 1); self.byte_code >>= 37
-        if not (self.boundaries[0] <= B <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        if not (self.boundaries[0] <= C <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        self.registers[C] = self.registers[B]
+    def write(self, instruction):
+        B = (instruction >> 7) & 0xF
+        C = (instruction >> 11) & (MEMORY_SIZE - 1)
+        self.memory[C] = self.registers[B]
 
-    def pow(self):
-        B = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 4
-        C = self.byte_code & ((1 << 4) - 1); self.byte_code >>= 4
-        D = self.byte_code & ((1 << 32) - 1); self.byte_code >>= 33
-        if not (self.boundaries[0] <= B <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        if not (self.boundaries[0] <= C <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        if not (self.boundaries[0] <= D <= self.boundaries[1]):
-            raise ValueError("В бинарном файле присутствуют невалидные данные: обращение к ячейки памяти по адресу вне диапазона")
-        self.registers[C] = self.registers[D] ** self.registers[B]
+    def pow(self, instruction):
+        B = (instruction >> 7) & 0xF
+        C = (instruction >> 11) & 0xF
+        D = (instruction >> 15) & (MEMORY_SIZE - 1)
+        self.registers[C] = self.memory.get(D, 0) ** self.registers[B]
 
 
 if __name__ == "__main__":

@@ -1,3 +1,5 @@
+import xml.etree.ElementTree as ET
+
 import pytest
 from assembler import Assembler
 
@@ -44,3 +46,27 @@ def test_pow(setup_files):
     assembler.assemble()
     with open(bin_file, "rb") as f:
         assert f.read() == bytes([0x31, 0x05, 0xBA, 0x00, 0x00, 0x00])
+
+
+def test_repeat_assembly(setup_files):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995\n", encoding="utf-8")
+    assembler = Assembler(asm_file, bin_file, log_file)
+    assembler.assemble()
+    asm_file.write_text("WRITE 5 8 799\n", encoding="utf-8")
+    assembler.assemble()
+    assert bin_file.read_bytes() == bytes([0x05, 0xFC, 0x18, 0, 0, 0])
+    log = ET.parse(log_file).getroot()
+    assert log.tag == "log"
+    assert len(log) == 1
+    assert log[0].tag == "WRITE"
+    assert log[0].attrib == {"A": "5", "B": "8", "C": "799"}
+    assert log[0].text == "05fc18000000"
+
+
+def test_optional_log(setup_files):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995\n", encoding="utf-8")
+    Assembler(asm_file, bin_file).assemble()
+    assert bin_file.read_bytes() == bytes([0x02, 0x1A, 0x1F, 0, 0])
+    assert not log_file.exists()
