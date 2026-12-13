@@ -1,3 +1,5 @@
+import runpy
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -179,3 +181,60 @@ def test_interpreter_cli_success(setup_binary_file, capsys):
     assert "Интерпретация выполнена успешно" in output.out
     assert output.err == ""
     assert read_result(result_file) == {0: 995}
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_interpreter_entry_point(setup_binary_file, monkeypatch, capsys, valid):
+    binary_file, result_file = setup_binary_file
+    binary_file.write_bytes(bytes.fromhex("021a1f0000050200000000") if valid else b"\x02")
+    script = Path(__file__).with_name("interpreter.py")
+    monkeypatch.setattr(sys, "argv", [str(script), str(binary_file), str(result_file), "0:0"])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(script), run_name="__main__")
+    assert exc.value.code == (0 if valid else 1)
+    output = capsys.readouterr()
+    if valid:
+        assert output.err == ""
+        assert read_result(result_file) == {0: 995}
+    else:
+        assert output.out == "" and "Неполная инструкция" in output.err
+        assert not result_file.exists()
+
+
+def test_interpreter_missing_arguments(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([])
+    assert exc.value.code == 2
+    assert capsys.readouterr().err
+
+
+def test_read_max_offset_and_address(setup_binary_file):
+    binary_file, result_file = setup_binary_file
+    binary_file.write_bytes(bytes.fromhex("edffff3f"))
+    interpreter = Interpreter(binary_file, result_file, "4294967295:4294967295")
+    interpreter.registers[15] = 4294967295 - 32767
+    interpreter.memory[4294967295] = 37
+    interpreter.interpret()
+    assert interpreter.registers[15] == 37
+    assert read_result(result_file) == {4294967295: 37}
+
+
+def test_read_uninitialized_memory(setup_binary_file):
+    binary_file, result_file = setup_binary_file
+    binary_file.write_bytes(bytes.fromhex("6d968112"))
+    interpreter = Interpreter(binary_file, result_file, "812:812")
+    interpreter.registers[4] = 99
+    interpreter.interpret()
+    assert interpreter.registers[4] == 0
+    assert interpreter.memory == {}
+    assert read_result(result_file) == {812: 0}
+
+
+def test_invalid_instruction_preserves_result(setup_binary_file):
+    binary_file, result_file = setup_binary_file
+    binary_file.write_bytes(bytes.fromhex("021a1f0000") + b"\x00")
+    previous = b"<result/>"
+    result_file.write_bytes(previous)
+    with pytest.raises(ValueError, match="смещению 5"):
+        Interpreter(binary_file, result_file, "0:0").interpret()
+    assert result_file.read_bytes() == previous

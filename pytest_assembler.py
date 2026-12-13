@@ -1,4 +1,7 @@
+import runpy
+import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 from assembler import Assembler, main
@@ -133,3 +136,66 @@ def test_assembler_path_collision(setup_files, capsys, collision):
     output = capsys.readouterr()
     assert output.out == "" and "разные пути" in output.err
     assert asm_file.read_bytes() == original
+
+
+@pytest.mark.parametrize("source, expected", [
+    ("LOAD 2 0 0", "0200000000"),
+    ("LOAD 2 15 134217727", "82ffffff3f"),
+    ("READ 109 0 0 0", "6d000000"),
+    ("READ 109 32767 15 15", "edffff3f"),
+    ("WRITE 5 0 0", "050000000000"),
+    ("WRITE 5 15 4294967295", "85ffffffff07"),
+    ("POW 49 0 0 0", "310000000000"),
+    ("POW 49 15 15 4294967295", "b1ffffffff7f"),
+])
+def test_instruction_field_boundaries(setup_files, source, expected):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text(source, encoding="utf-8")
+    Assembler(asm_file, bin_file, log_file).assemble()
+    assert bin_file.read_bytes() == bytes.fromhex(expected)
+    instruction, *fields = source.split()
+    root = ET.parse(log_file).getroot()
+    assert root.tag == "log" and len(root) == 1
+    assert root[0].tag == instruction
+    assert root[0].attrib == dict(zip("ABCD", fields))
+    assert root[0].text == expected
+
+
+@pytest.mark.parametrize("source", [
+    "LOAD 2 16 0", "LOAD 2 0 134217728", "LOAD 2 0 -1",
+    "READ 109 0 16 0", "READ 109 0 0 16", "WRITE 5 16 0",
+    "POW 49 16 0 0", "POW 49 0 16 0", "POW 49 0 0 4294967296",
+])
+def test_out_of_range_fields(setup_files, source):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text(source, encoding="utf-8")
+    with pytest.raises(ValueError, match="Строка 1"):
+        Assembler(asm_file, bin_file, log_file).assemble()
+    assert not bin_file.exists()
+    assert not log_file.exists()
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_assembler_entry_point(setup_files, monkeypatch, capsys, valid):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995" if valid else "LOAD 2 16 995", encoding="utf-8")
+    script = Path(__file__).with_name("assembler.py")
+    monkeypatch.setattr(sys, "argv", [str(script), str(asm_file), str(bin_file), "-l", str(log_file)])
+    with pytest.raises(SystemExit) as exc:
+        runpy.run_path(str(script), run_name="__main__")
+    assert exc.value.code == (0 if valid else 1)
+    output = capsys.readouterr()
+    if valid:
+        assert output.err == ""
+        assert bin_file.read_bytes() == bytes.fromhex("021a1f0000")
+        assert ET.parse(log_file).getroot()[0].tag == "LOAD"
+    else:
+        assert output.out == "" and "Строка 1" in output.err
+        assert not bin_file.exists() and not log_file.exists()
+
+
+def test_assembler_missing_arguments(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([])
+    assert exc.value.code == 2
+    assert capsys.readouterr().err
