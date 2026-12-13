@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from assembler import Assembler
-from interpreter import Interpreter
+from interpreter import Interpreter, main
 
 
 @pytest.fixture
@@ -141,3 +141,41 @@ def test_vector_program(tmp_path):
     assert read_result(result_file) == dict(enumerate(expected))
     assert interpreter.memory == dict(enumerate(expected))
     assert len(ET.parse(log_file).getroot()) == 43
+
+
+@pytest.mark.parametrize("kind, diagnostic", [
+    ("missing", "Ошибка:"),
+    ("boundaries", "Диапазон памяти"),
+    ("truncated", "Неполная инструкция"),
+    ("opcode", "Неизвестный код операции"),
+    ("collision", "разные пути"),
+    ("missing-output-directory", "Ошибка:"),
+])
+def test_interpreter_cli_error(setup_binary_file, capsys, kind, diagnostic):
+    binary_file, result_file = setup_binary_file
+    boundaries = "0:0"
+    if kind != "missing":
+        binary_file.write_bytes(b"\x02" if kind == "truncated" else b"\x7f" if kind == "opcode" else b"")
+    if kind == "boundaries":
+        boundaries = "invalid"
+    elif kind == "collision":
+        result_file = binary_file
+    elif kind == "missing-output-directory":
+        result_file = result_file.parent / "missing" / result_file.name
+    assert main([str(binary_file), str(result_file), boundaries]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and diagnostic in output.err
+    if kind == "collision":
+        assert binary_file.read_bytes() == b""
+    else:
+        assert not result_file.exists()
+
+
+def test_interpreter_cli_success(setup_binary_file, capsys):
+    binary_file, result_file = setup_binary_file
+    binary_file.write_bytes(bytes.fromhex("021a1f0000") + bytes.fromhex("050200000000"))
+    assert main([str(binary_file), str(result_file), "0:0"]) == 0
+    output = capsys.readouterr()
+    assert "Интерпретация выполнена успешно" in output.out
+    assert output.err == ""
+    assert read_result(result_file) == {0: 995}

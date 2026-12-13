@@ -1,5 +1,7 @@
 import argparse
+import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 
 INSTRUCTION_SIZES = {2: 5, 109: 4, 5: 6, 49: 6}
@@ -18,8 +20,13 @@ class Interpreter:
         self.boundaries = [left, right]
         self.registers = [0] * 16
         self.memory = {}
-        with open(path_to_binary_file, 'rb') as binary_file:
-            self.byte_code = binary_file.read()
+        binary_path = Path(path_to_binary_file)
+        result_path = Path(path_to_result_file)
+        if binary_path.resolve() == result_path.resolve() or (
+            binary_path.exists() and result_path.exists() and binary_path.samefile(result_path)
+        ):
+            raise ValueError("Бинарный файл и файл результата должны иметь разные пути.")
+        self.byte_code = binary_path.read_bytes()
 
     def interpret(self):
         """Исполняет машинные команды и выгружает указанный диапазон памяти."""
@@ -76,15 +83,20 @@ class Interpreter:
         self.registers[C] = self.memory.get(D, 0) ** self.registers[B]
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Интерпретатор учебной виртуальной машины")
     parser.add_argument("bin_file", help="Входной файл (*.bin)")
     parser.add_argument("res_file", help="Выходной файл (*.xml)")
     parser.add_argument("boundaries", help="Границы памяти в формате: <левая>:<правая>")
-    args = parser.parse_args()
-    interpreter = Interpreter(args.bin_file, args.res_file, args.boundaries)
+    args = parser.parse_args(argv)
     try:
-        interpreter.interpret()
-        print(f"Интерпретация выполнена успешно. Результаты сохранены в {args.res_file}")
-    except ValueError as error:
-        print(f"Ошибка:\n{error}")
+        Interpreter(args.bin_file, args.res_file, args.boundaries).interpret()
+    except (OSError, ValueError, OverflowError) as exc:
+        print(f"Ошибка: {exc}", file=sys.stderr)
+        return 1
+    print(f"Интерпретация выполнена успешно. Результаты сохранены в {args.res_file}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

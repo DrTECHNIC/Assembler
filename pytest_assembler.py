@@ -1,7 +1,7 @@
 import xml.etree.ElementTree as ET
 
 import pytest
-from assembler import Assembler
+from assembler import Assembler, main
 
 
 @pytest.fixture
@@ -70,3 +70,66 @@ def test_optional_log(setup_files):
     Assembler(asm_file, bin_file).assemble()
     assert bin_file.read_bytes() == bytes([0x02, 0x1A, 0x1F, 0, 0])
     assert not log_file.exists()
+
+
+@pytest.mark.parametrize("line, diagnostic", [
+    ("UNKNOWN 1", "неизвестная операция"),
+    ("LOAD 2 4", "ожидает 3 аргумента"),
+    ("LOAD 2 x 995", "LOAD"),
+    ("LOAD 3 4 995", "Параметр A"),
+    ("READ 109 32768 10 4", "Параметр B"),
+    ("WRITE 5 8 4294967296", "Параметр C"),
+    ("POW 49 10 0 -1", "Параметр D"),
+])
+def test_assembly_diagnostic(setup_files, capsys, line, diagnostic):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995\n" + line, encoding="utf-8")
+    bin_file.write_bytes(b"previous binary")
+    log_file.write_text("previous log", encoding="utf-8")
+    assert main([str(asm_file), str(bin_file), "-l", str(log_file)]) == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Строка 2" in output.err and diagnostic in output.err
+    assert bin_file.read_bytes() == b"previous binary"
+    assert log_file.read_text(encoding="utf-8") == "previous log"
+
+
+def test_cli_success_utf8_bom(setup_files, capsys):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995\n", encoding="utf-8-sig")
+    assert main([str(asm_file), str(bin_file), "-l", str(log_file)]) == 0
+    output = capsys.readouterr()
+    assert "Ассемблирование выполнено успешно" in output.out
+    assert output.err == ""
+    assert bin_file.read_bytes() == bytes.fromhex("021a1f0000")
+    assert ET.parse(log_file).getroot()[0].attrib == {"A": "2", "B": "4", "C": "995"}
+
+
+@pytest.mark.parametrize("kind", ["missing", "invalid-utf8", "missing-output-directory"])
+def test_assembler_io_error(setup_files, capsys, kind):
+    asm_file, bin_file, log_file = setup_files
+    if kind == "invalid-utf8":
+        asm_file.write_bytes(b"\xff")
+    elif kind == "missing-output-directory":
+        asm_file.write_text("LOAD 2 4 995", encoding="utf-8")
+        bin_file = bin_file.parent / "missing" / bin_file.name
+    assert main([str(asm_file), str(bin_file)]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "Ошибка:" in output.err
+
+
+@pytest.mark.parametrize("collision", ["input-binary", "input-log", "binary-log"])
+def test_assembler_path_collision(setup_files, capsys, collision):
+    asm_file, bin_file, log_file = setup_files
+    asm_file.write_text("LOAD 2 4 995", encoding="utf-8")
+    original = asm_file.read_bytes()
+    if collision == "input-binary":
+        bin_file = asm_file
+    elif collision == "input-log":
+        log_file = asm_file
+    else:
+        log_file = bin_file
+    assert main([str(asm_file), str(bin_file), "-l", str(log_file)]) == 1
+    output = capsys.readouterr()
+    assert output.out == "" and "разные пути" in output.err
+    assert asm_file.read_bytes() == original
