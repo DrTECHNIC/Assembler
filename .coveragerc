@@ -1,0 +1,10 @@
+[run]
+branch = True
+source =
+    assembler
+    interpreter
+
+[report]
+fail_under = 99
+precision = 2
+show_missing = True
